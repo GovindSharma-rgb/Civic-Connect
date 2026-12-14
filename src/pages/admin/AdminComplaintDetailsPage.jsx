@@ -201,7 +201,7 @@ export function AdminComplaintDetailsPage() {
   const actorUid = authUser?.uid || auth?.currentUser?.uid || null
 
   const [complaint, setComplaint] = useState(null)
-  const [departmentWorkload, setDepartmentWorkload] = useState([])
+  const [translationView, setTranslationView] = useState('original')
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
   const [citizen, setCitizen] = useState(null)
@@ -1460,11 +1460,34 @@ export function AdminComplaintDetailsPage() {
               <SlaCountdown complaint={complaint} className="mt-4" />
 
               <div className="mt-4">
-                <h3 className="mb-2 text-sm font-semibold text-gray-900 dark:text-white">
-                  {t('description')}
-                </h3>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+  <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+    {t('description')}
+  </h3>
+  <div className="flex gap-2" role="group" aria-label="Complaint translation view">
+    <button
+      type="button"
+      onClick={() => setTranslationView('original')}
+      aria-pressed={translationView === 'original'}
+      className="rounded-md bg-gray-100 px-3 py-1 text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-200"
+    >
+      Original
+    </button>
+    <button
+      type="button"
+      onClick={() => setTranslationView('translated')}
+      disabled={!complaint.translatedDescription}
+      aria-pressed={translationView === 'translated'}
+      className="rounded-md bg-gray-100 px-3 py-1 text-xs text-gray-700 disabled:opacity-50 dark:bg-gray-800 dark:text-gray-200"
+    >
+      English translation
+    </button>
+  </div>
+</div>
                 <p className="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
-                  {complaint.description}
+                  {translationView === 'translated' && complaint.translatedDescription
+                    ? complaint.translatedDescription
+                    : complaint.originalDescription || complaint.description}
                 </p>
               </div>
 
