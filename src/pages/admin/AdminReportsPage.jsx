@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   Flag,
+  GitMerge,
   LoaderCircle,
   Search,
   Share2,
@@ -45,6 +46,17 @@ import {
   buildWorkerPortalUrl,
   buildWhatsAppShareUrl,
 } from '@/firebase/workerOtpDispatch'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  findNearbyActiveMasterTickets,
+  mergeIntoMasterTicket,
+} from '@/firebase/complaintMerge'
 import {
   Select,
   SelectContent,
