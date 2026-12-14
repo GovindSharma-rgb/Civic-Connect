@@ -18,8 +18,6 @@ export function useOfflineSync() {
   const { user } = useAuth()
   const syncingRef = useRef(null)
   const retryTimerRef = useRef(null)
-  const isMountedRef = useRef(true)
-  const syncComplaintsRef = useRef(null)
   const [pendingCount, setPendingCount] = useState(0)
   const [isOnline, setIsOnline] = useState(
     () => typeof navigator === 'undefined' || navigator.onLine
@@ -77,85 +75,91 @@ export function useOfflineSync() {
       setIsSyncing(true)
       setHasFailed(false)
       await withOfflineSyncLock(async () => {
-        // 1. Drain primary IndexedDB offlineSyncQueue in FIFO order with exponential backoff
-        const pendingItems = forceAll
-          ? await getQueuedSubmissions(session.uid)
-          : await getPendingSubmissionsForSync(session.uid)
+        // Drain the IndexedDB outbox when it is available. Older releases used
+        // the legacy offlineQueue store, so an IndexedDB failure must not block
+        // those queued complaints from syncing.
+        let primaryQueueAvailable = true
+        let pendingItems = []
+        try {
+          pendingItems = forceAll
+            ? await getQueuedSubmissions(session.uid)
+            : await getPendingSubmissionsForSync(session.uid)
+        } catch (error) {
+          primaryQueueAvailable = false
+          setHasFailed(true)
+          console.error('Primary offline queue unavailable; continuing with legacy queue:', error)
+        }
 
         for (const complaint of pendingItems) {
           if (!isMountedRef.current || !navigator.onLine || auth.currentUser !== session) break
 
           try {
             await updateSubmissionState(complaint.localId, SYNC_STATES.SYNCING)
-            await syncOfflineComplaint(complaint, session)
+            await syncOfflineComplaint(complaint, session, {
+              recordAttempt: attemptId => updateSubmissionState(
+                complaint.localId, SYNC_STATES.SYNCING, { evidenceAttemptId: attemptId }
+              ),
+            })
             await removeSyncedSubmission(complaint.localId)
           } catch (error) {
             const nextRetryCount = (Number(complaint.retryCount) || 0) + 1
             const backoffMs = calculateBackoffMs(nextRetryCount - 1)
-            await updateSubmissionState(complaint.localId, SYNC_STATES.FAILED, {
-              retryCount: nextRetryCount,
-              nextRetryAt: Date.now() + backoffMs,
-              lastError: error?.message || 'Sync failed',
-            })
-            registerBackgroundSync()
+            try {
+              await updateSubmissionState(complaint.localId, SYNC_STATES.FAILED, {
+                retryCount: nextRetryCount,
+                nextRetryAt: Date.now() + backoffMs,
+                lastError: error?.message || 'Sync failed',
+              })
+              registerBackgroundSync()
+            } catch (stateError) {
+              primaryQueueAvailable = false
+              setHasFailed(true)
+              console.error('Unable to update primary offline queue state:', stateError)
+            }
             console.error('Failed to synchronize offline submission:', complaint.localId, error)
           }
         }
 
-        // 2. Drain any legacy offlineQueue items for backward compatibility
-        const legacyPending = await offlineQueue.getPendingComplaints(session.uid)
-        for (const complaint of legacyPending) {
-          if (!isMountedRef.current || !navigator.onLine || auth.currentUser !== session) break
+        // Keep supporting submissions created by versions that used offlineQueue.
+        try {
+          const legacyPending = await offlineQueue.getPendingComplaints(session.uid)
+          for (const complaint of legacyPending) {
+            if (!navigator.onLine || auth.currentUser !== session) break
 
-          try {
-            await offlineQueue.markComplaintSyncing?.(complaint.localId)
-            await syncOfflineComplaint(complaint, session)
-            await offlineQueue.removeOfflineComplaint(complaint.localId)
-            console.log('Offline complaint synchronized:', complaint.localId)
-          } catch (error) {
-            if (isMountedRef.current) {
+            try {
+              await offlineQueue.markComplaintSyncing?.(complaint.localId)
+              await syncOfflineComplaint(complaint, session)
+              await offlineQueue.removeOfflineComplaint(complaint.localId)
+              console.log('Offline complaint synchronized:', complaint.localId)
+            } catch (error) {
               setHasFailed(true)
+              await offlineQueue.markComplaintPending?.(complaint.localId)
+              console.error('Failed to synchronize legacy offline complaint:', complaint.localId, error)
             }
-            await offlineQueue.markComplaintPending?.(complaint.localId)
-            console.error('Failed to synchronize complaint:', complaint.localId, error)
           }
+        } catch (error) {
+          setHasFailed(true)
+          console.error('Unable to read legacy offline complaint queue:', error)
         }
 
-        // 3. Schedule next exponential backoff retry if any items remain in FAILED state
-        if (!isMountedRef.current || !navigator.onLine || auth.currentUser !== session) {
-          clearRetryTimer()
-          return
-        }
+        // Schedule a retry only when the IndexedDB queue could be read.
+        if (primaryQueueAvailable) {
+          try {
+            const remaining = await getQueuedSubmissions(session.uid)
+            const nextRetryTimes = remaining
+              .filter((item) => item.syncState === SYNC_STATES.FAILED && item.nextRetryAt > Date.now())
+              .map((item) => item.nextRetryAt - Date.now())
 
-        const remaining = await getQueuedSubmissions(session.uid)
-        const nextRetryTimes = remaining
-          .filter((item) => item.syncState === SYNC_STATES.FAILED && item.nextRetryAt > Date.now())
-          .map((item) => item.nextRetryAt - Date.now())
-
-        clearRetryTimer()
-
-        if (
-          nextRetryTimes.length > 0 &&
-          isMountedRef.current &&
-          navigator.onLine &&
-          auth.currentUser === session
-        ) {
-          const soonestDelay = Math.max(1000, Math.min(...nextRetryTimes))
-          retryTimerRef.current = setTimeout(() => {
-            retryTimerRef.current = null
-            if (
-              !isMountedRef.current ||
-              typeof navigator === 'undefined' ||
-              !navigator.onLine ||
-              auth.currentUser !== session
-            ) {
-              return
+            if (nextRetryTimes.length > 0 && navigator.onLine) {
+              const soonestDelay = Math.max(1000, Math.min(...nextRetryTimes))
+              retryTimerRef.current = setTimeout(() => {
+                syncComplaints()
+              }, soonestDelay)
             }
-            const runSync = syncComplaintsRef.current || syncComplaints
-            Promise.resolve(runSync()).catch((err) => {
-              console.error('Scheduled offline retry failed:', err)
-            })
-          }, soonestDelay)
+          } catch (error) {
+            setHasFailed(true)
+            console.error('Unable to schedule primary offline queue retry:', error)
+          }
         }
       })
     } catch (error) {
@@ -209,6 +213,10 @@ export function useOfflineSync() {
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
       window.removeEventListener('offline-queue-updated', handleQueueChange)
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = null
+      }
     }
   }, [refreshQueue, syncComplaints, clearRetryTimer])
 
