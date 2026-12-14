@@ -793,11 +793,28 @@ export async function reviewComplaintDispute(
       reviewedAt: now,
     }
 
+    const chained = await stageChainedComplaintEvent(
+      transaction,
+      firestoreDb,
+      complaintId,
+      complaint,
+      {
+        actorUid: adminUser.uid,
+        action: outcome === 'UPHOLD_DISPUTE' ? 'Dispute upheld for rework' : 'Dispute overruled',
+        previousStatus: 'Disputed',
+        newStatus: nextStatus,
+        remarks: trimmedRemarks,
+      }
+    )
+
     const updates = {
       status: nextStatus,
       disputeReview,
+      auditEventCount: chained.auditEventCount,
+      auditChainHeadHash: chained.auditChainHeadHash,
       updatedAt: now,
     }
+
     if (nextStatus === 'Resolved') {
       updates.resolvedAt = now
       updates.workloadReleased = true
