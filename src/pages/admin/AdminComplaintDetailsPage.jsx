@@ -56,6 +56,7 @@ import {
 } from '@/firebase/complaintLifecycle'
 import { uploadResolutionProof } from '@/firebase/storage'
 import { assignComplaintDepartment } from '@/firebase/complaintDepartment'
+import { getDepartmentRecommendation, getDepartmentWorkload, OPEN_TICKET_STATUSES } from '@/utils/departmentWorkload'
 import { mergeComplaints } from '@/firebase/complaintMerge'
 import { loadResolutionTemplates } from '@/firebase/resolutionTemplates'
 import { fetchOfficerCandidates, rankCandidateOfficers } from '@/firebase/officerDispatch'
@@ -304,6 +305,24 @@ export function AdminComplaintDetailsPage() {
   const [dispatching, setDispatching] = useState(false)
   const [expandedOfficerId, setExpandedOfficerId] = useState(null)
 
+  useEffect(() => {
+    const workloadQuery = query(
+      collection(db, 'issues'),
+      where('status', 'in', OPEN_TICKET_STATUSES)
+    )
+
+    const unsubscribe = onSnapshot(workloadQuery, (snapshot) => {
+      const openComplaints = snapshot.docs.map((item) => ({
+        id: item.id,
+        ...item.data(),
+      }))
+      setDepartmentWorkload(getDepartmentWorkload(openComplaints))
+    }, (error) => {
+      console.error('Department workload subscription failed:', error)
+    })
+
+    return unsubscribe
+  }, [])
   useEffect(() => {
     let active = true
     setEventsLoading(true)
@@ -1667,6 +1686,37 @@ export function AdminComplaintDetailsPage() {
             </CardHeader>
 
             <CardContent>
+              {(() => {
+                const recommendation = getDepartmentRecommendation(complaint.category, departmentWorkload)
+                if (!recommendation) return null
+
+                return (
+                  <div className="mb-4 rounded-lg border border-primary-200 bg-primary-50/60 p-3 dark:border-primary-800 dark:bg-primary-950/30">
+                    <p className="text-sm font-semibold text-foreground">
+                      Suggested department: {translateDepartment(recommendation.department)}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Based on complaint category: {complaint.category}
+                    </p>
+                    {recommendation.isOverCapacity && (
+                      <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                        This department is currently over its workload threshold.
+                      </p>
+                    )}
+                    {complaint.department !== recommendation.department && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="mt-2"
+                        disabled={saving}
+                        onClick={() => handleDepartmentChange(recommendation.department)}
+                      >
+                        Use recommendation
+                      </Button>
+                    )}
+                  </div>
+                )
+              })()}
               <div className="max-w-xs">
                 <Select
                   value={complaint.department || ''}
