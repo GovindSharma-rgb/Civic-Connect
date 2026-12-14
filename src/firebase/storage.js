@@ -1,5 +1,5 @@
 
-import { ref, uploadBytes, getDownloadURL, deleteObject, listAll } from 'firebase/storage'
+import { ref, uploadBytes, uploadBytesResumable, getBytes, getDownloadURL, deleteObject } from 'firebase/storage'
 import { storage } from './services'
 
 export const MAX_PHOTO_SIZE_BYTES = 5 * 1024 * 1024 // 5MB
@@ -168,6 +168,39 @@ function resolveImageContentType(file) {
   if (ext === 'webp') return 'image/webp'
   return 'image/jpeg'
 }
+async function createFileSha256(file) {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Secure file integrity verification is unavailable in this browser.')
+  }
+
+  const fileBytes = file instanceof Uint8Array
+    ? file
+    : new Uint8Array(await file.arrayBuffer())
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', fileBytes)
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+function uploadFileResumably(storageRef, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const task = uploadBytesResumable(storageRef, file, {
+      contentType: resolveImageContentType(file),
+    })
+
+    task.on(
+      'state_changed',
+      (snapshot) => {
+        const progress = snapshot.totalBytes
+          ? Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)
+          : 0
+        onProgress?.(progress)
+      },
+      reject,
+      () => resolve(task.snapshot)
+    )
+  })
+}
 
 async function uploadImageWithDevFallback(
   file,
@@ -236,7 +269,12 @@ async function uploadImageWithDevFallback(
  * @param {object} [customStorage] - Optional storage instance for testing
  * @returns {Promise<{ downloadUrl: string, path: string, filename: string }>}
  */
-export async function uploadComplaintPhoto(file, complaintId, customStorage = storage, attemptId = null) {
+export async function uploadComplaintPhoto(
+  file,
+  complaintId,
+  customStorage = storage,
+  onProgress
+) {
   if (!complaintId) {
     throw new Error('A valid complaint ID is required for photo upload.')
   }
@@ -249,7 +287,64 @@ export async function uploadComplaintPhoto(file, complaintId, customStorage = st
   const cleanFilename = `${attemptId ? `attempt-${attemptId}-` : ''}${sanitizeFilename(file.name)}`
   const storagePath = `complaint-photos/${complaintId}/${cleanFilename}`
 
-  return uploadImageWithDevFallback(file, storagePath, cleanFilename, customStorage)
+  const isDevFixture =
+    import.meta.env.VITE_MOCK_STORAGE === 'true' &&
+    (import.meta.env.MODE !== 'test' || customStorage === storage || !customStorage)
+
+  if (isDevFixture) {
+    const downloadUrl = await readFileAsDataURL(file)
+    const sha256 = await createFileSha256(file)
+    onProgress?.(100)
+    return {
+      downloadUrl,
+      path: storagePath,
+      filename: cleanFilename,
+      sha256,
+    }
+  }
+
+  try {
+    const sha256 = await createFileSha256(file)
+    const storageRef = ref(customStorage, storagePath)
+
+    await uploadFileResumably(storageRef, file, onProgress)
+
+    const uploadedBytes = await getBytes(storageRef)
+    const uploadedSha256 = await createFileSha256(uploadedBytes)
+    if (uploadedSha256 !== sha256) {
+      throw new Error('Uploaded evidence integrity verification failed.')
+    }
+
+    const downloadUrl = await getDownloadURL(storageRef)
+    onProgress?.(100)
+
+    return {
+      downloadUrl,
+      path: storagePath,
+      filename: cleanFilename,
+      sha256,
+    }
+  } catch (err) {
+    if (
+      import.meta.env.DEV &&
+      import.meta.env.MODE !== 'test' &&
+      import.meta.env.VITE_USE_EMULATORS !== 'true'
+    ) {
+      console.warn('Firebase Storage upload failed; using dev fixture fallback:', err)
+      const downloadUrl = await readFileAsDataURL(file)
+      const fallbackSha256 = await createFileSha256(file)
+      onProgress?.(100)
+
+      return {
+        downloadUrl,
+        path: storagePath,
+        filename: cleanFilename,
+        sha256: fallbackSha256,
+      }
+    }
+
+    throw err
+  }
 }
 
 /**
@@ -651,6 +746,80 @@ export async function uploadDisputeAudio(
     filename,
     durationSeconds,
     contentType: mimeType,
+    uploadedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * Compresses an image file client-side via <canvas> before uploading to Firebase Cloud Storage.
+ */
+export async function compressImageForWorker(file, { maxWidth = 1280, quality = 0.78 } = {}) {
+  if (!file || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return file
+  }
+
+  return new Promise((resolve) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1
+        const width = Math.max(1, Math.round(img.width * scale))
+        const height = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve(file)
+          return
+        }
+        ctx.drawImage(img, 0, 0, width, height)
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              resolve(file)
+              return
+            }
+            const compressed = new File([blob], file.name || 'proof.jpg', {
+              type: 'image/jpeg',
+            })
+            resolve(compressed)
+          },
+          'image/jpeg',
+          quality
+        )
+      }
+      img.onerror = () => resolve(file)
+      img.src = reader.result
+    }
+    reader.onerror = () => resolve(file)
+    reader.readAsDataURL(file)
+  })
+}
+
+/**
+ * Compresses and uploads a worker before/after proof photo to Firebase Cloud Storage.
+ */
+export async function uploadWorkerProofImage(file, ticketId, stage = 'after', customStorage = storage) {
+  const validation = validateComplaintPhoto(file)
+  if (!validation.valid) {
+    throw new Error(validation.error)
+  }
+
+  const compressed = await compressImageForWorker(file)
+  const timestamp = Date.now()
+  const storagePath = `worker-proof/${ticketId}/${stage}-${timestamp}.jpg`
+  const storageRef = ref(customStorage, storagePath)
+  await uploadBytes(storageRef, compressed, { contentType: compressed.type || 'image/jpeg' })
+  const downloadUrl = await getDownloadURL(storageRef)
+
+  return {
+    downloadUrl,
+    path: storagePath,
+    stage,
+    size: compressed.size,
+    contentType: compressed.type || 'image/jpeg',
     uploadedAt: new Date().toISOString(),
   }
 }

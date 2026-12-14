@@ -12,7 +12,17 @@ const TransparencyPortalPage = lazy(() =>
     default: m.TransparencyPortalPage,
   }))
 )
+const CivicAnalyticsPage = lazy(() =>
+  import('@/pages/public/CivicAnalyticsPage').then((m) => ({
+    default: m.CivicAnalyticsPage,
+  }))
+)
 const AuthPage = lazy(() => import('@/pages/auth/AuthPage').then((m) => ({ default: m.AuthPage })))
+const WorkerWorkOrderPage = lazy(() =>
+  import('@/pages/public/WorkerWorkOrderPage').then((m) => ({
+    default: m.WorkerWorkOrderPage,
+  }))
+)
 const DashboardPage = lazy(() => import('@/pages/citizen/DashboardPage').then((m) => ({ default: m.DashboardPage })))
 const ReportPage = lazy(() => import('@/pages/citizen/ReportPage').then((m) => ({ default: m.ReportPage })))
 const MyReportsPage = lazy(() => import('@/pages/citizen/MyReportsPage').then((m) => ({ default: m.MyReportsPage })))
@@ -28,6 +38,7 @@ const HelpPage = lazy(() => import('@/pages/citizen/HelpPage').then((m) => ({ de
 
 const AdminDashboardPage = lazy(() => import('@/pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })))
 const AdminReportsPage = lazy(() => import('@/pages/admin/AdminReportsPage').then((m) => ({ default: m.AdminReportsPage })))
+const DepartmentAnalyticsPage = lazy(() => import('@/pages/admin/DepartmentAnalyticsPage').then((m) => ({ default: m.DepartmentAnalyticsPage })))
 const AdminComplaintDetailsPage = lazy(() => import('@/pages/admin/AdminComplaintDetailsPage').then((m) => ({ default: m.AdminComplaintDetailsPage })))
 const AdminNotificationsPage = lazy(() => import('@/pages/admin/AdminNotificationsPage').then((m) => ({ default: m.AdminNotificationsPage })))
 const AdminBroadcastPage = lazy(() => import('@/pages/admin/AdminBroadcastPage').then((m) => ({ default: m.AdminBroadcastPage })))
@@ -44,7 +55,9 @@ export function AppRoutes() {
         <Route path="/" element={<HomePage />} />
         <Route path="/transparency" element={<TransparencyPortalPage />} />
         <Route path="/transparency/widget" element={<TransparencyPortalPage embedMode={true} />} />
+        <Route path="/analytics" element={<CivicAnalyticsPage />} />
         <Route path="/auth" element={<AuthPage />} />
+        <Route path="/worker/:ticketId" element={<WorkerWorkOrderPage />} />
 
         <Route
           element={
@@ -78,6 +91,7 @@ export function AppRoutes() {
         >
           <Route path="/admin/dashboard" element={<AdminDashboardPage />} />
           <Route path="/admin/reports" element={<AdminReportsPage />} />
+          <Route path="/admin/analytics" element={<DepartmentAnalyticsPage />} />
           <Route path="/admin/reports/:id" element={<AdminComplaintDetailsPage />} />
           <Route path="/admin/notifications" element={<AdminNotificationsPage />} />
           <Route path="/admin/broadcasts" element={<AdminBroadcastPage />} />
