@@ -208,7 +208,7 @@ export async function getPendingComplaints(userId) {
 }
 
 // Update the sync status of an offline complaint ('pending' | 'syncing')
-export async function updateOfflineComplaintStatus(localId, syncStatus) {
+export async function updateOfflineComplaintStatus(localId, syncStatus, meta = {}) {
   const db = await openDatabase()
 
   return new Promise((resolve, reject) => {
@@ -229,6 +229,11 @@ export async function updateOfflineComplaintStatus(localId, syncStatus) {
         return
       }
       record.syncStatus = syncStatus
+      if (meta.evidenceAttemptId) {
+        record.evidenceAttemptIds = [...new Set([
+          ...(record.evidenceAttemptIds || []), meta.evidenceAttemptId,
+        ])]
+      }
       if (syncStatus === 'syncing') {
         record.syncAttemptAt = new Date().toISOString()
       }

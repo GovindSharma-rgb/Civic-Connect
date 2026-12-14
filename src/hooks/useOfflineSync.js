@@ -82,7 +82,11 @@ export function useOfflineSync() {
 
           try {
             await updateSubmissionState(complaint.localId, SYNC_STATES.SYNCING)
-            await syncOfflineComplaint(complaint, session)
+            await syncOfflineComplaint(complaint, session, {
+              recordAttempt: attemptId => updateSubmissionState(
+                complaint.localId, SYNC_STATES.SYNCING, { evidenceAttemptId: attemptId }
+              ),
+            })
             await removeSyncedSubmission(complaint.localId)
           } catch (error) {
             const nextRetryCount = (Number(complaint.retryCount) || 0) + 1
